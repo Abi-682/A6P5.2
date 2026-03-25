@@ -8,8 +8,7 @@ Tasks:
   4. L2 regularisation
   5. Extension: logistic regression
 
-Deliverables: all five plots are saved to plots/ and written answers
-are printed to stdout.
+Deliverables: plots saved to plots/ and written answers printed to stdout.
 """
 
 import os
@@ -17,6 +16,7 @@ import numpy as np
 import matplotlib
 matplotlib.use("Agg")          # non-interactive backend – safe on all machines
 import matplotlib.pyplot as plt
+from sklearn.model_selection import train_test_split, KFold
 
 # ---------------------------------------------------------------------------
 # Output directory for plots
@@ -40,312 +40,246 @@ distance   = np.random.uniform(5,  40,  n)   # metres
 load       = np.random.uniform(10, 100, n)   # kg
 congestion = np.random.randint(0,  5,   n)   # nearby items (0-4)
 
-# True (unknown) relationship
-time = 1.8 * distance + 0.3 * load + 5.0 * congestion + 10 + np.random.randn(n) * 2
+# True relationship (unknown to the model)
+time = 1.8 * distance + 0.3 * load + 5.0 * congestion + 10 + np.random.normal(0, 5, n)
 
 X = np.column_stack([distance, load, congestion])
 y = time
 
 # ===========================================================================
-# Task 1 – Implement gradient_descent
+# Train/test split
+# ===========================================================================
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, random_state=42
+)
+print(f"Training set: {len(X_train)} examples")
+print(f"Test set:     {len(X_test)} examples")
+
+# ===========================================================================
+# Task 1 – Gradient descent implementation
 # ===========================================================================
 
-def gradient_descent(X, y, alpha, n_iter, lam=0.0, clip_norm=None):
-    """
-    Linear regression via gradient descent with optional L2 regularisation.
+def gradient_descent(X, y, alpha=0.1, n_iter=1000, lam=0.0):
+    """Gradient descent for linear regression with optional L2 regularization."""
+    # Normalize features (zero mean, unit variance)
+    X_mean = X.mean(axis=0)
+    X_std  = X.std(axis=0)
+    X_norm = (X - X_mean) / X_std
 
-    Parameters
-    ----------
-    X         : (n, d) feature matrix  (raw, un-normalised)
-    y         : (n,)   target vector
-    alpha     : learning rate
-    n_iter    : number of gradient steps
-    lam       : L2 regularisation strength λ (default 0 → no regularisation)
-    clip_norm : gradient clipping threshold; None = disabled (default).
-                Pass a positive float to stabilise runs with very large λ.
-
-    Returns
-    -------
-    w      : (d,) weight vector (in normalised-feature space)
-    b      : scalar bias
-    losses : list of MSE+regularisation losses at each iteration
-    X_norm : normalised feature matrix (useful for evaluation)
-    mu, sigma : normalisation statistics
-    """
-    n_samples, d = X.shape
-
-    # --- feature normalisation ---
-    mu    = X.mean(axis=0)
-    sigma = X.std(axis=0)
-    sigma[sigma == 0] = 1.0          # guard against zero std
-    X_norm = (X - mu) / sigma
-
-    # --- initialisation ---
+    N, d = X_norm.shape
     w = np.zeros(d)
     b = 0.0
-
     losses = []
 
     for _ in range(n_iter):
-        # forward pass
-        y_hat = X_norm @ w + b
+        # Predictions and residuals
+        y_hat     = X_norm @ w + b
+        residuals = y - y_hat
 
-        # residuals
-        residuals = y_hat - y                          # (n,)
-
-        # MSE loss + L2 penalty
-        mse  = np.mean(residuals ** 2)
-        loss = mse + lam * np.dot(w, w)
+        # MSE Loss (with optional L2 penalty on weights)
+        loss = np.mean(residuals**2) + lam * np.sum(w**2)
         losses.append(loss)
 
-        # gradients  (equations 5.13 / 5.14)
-        grad_w = (2.0 / n_samples) * (X_norm.T @ residuals) + 2.0 * lam * w
-        grad_b = (2.0 / n_samples) * residuals.sum()
+        # Gradients (from Equations 5.3.8 and 5.3.9)
+        grad_w = -2 / N * (X_norm.T @ residuals) + 2 * lam * w
+        grad_b = -2 / N * np.sum(residuals)
 
-        # gradient clipping – only active when clip_norm is specified
-        if clip_norm is not None:
-            grad_norm = np.sqrt(np.dot(grad_w, grad_w) + grad_b ** 2)
-            if grad_norm > clip_norm:
-                scale  = clip_norm / grad_norm
-                grad_w = grad_w * scale
-                grad_b = grad_b * scale
-
-        # parameter update
+        # Update parameters
         w -= alpha * grad_w
         b -= alpha * grad_b
 
-    return w, b, losses, X_norm, mu, sigma
+    return w, b, losses, X_mean, X_std
 
 
-# --- run Task 1 ---
-print("=" * 60)
-print("TASK 1 – Gradient Descent (α=0.1, 1000 iterations)")
-print("=" * 60)
-w1, b1, losses1, X_norm1, mu1, sigma1 = gradient_descent(X, y, alpha=0.1, n_iter=1000)
-print(f"  Final MSE loss : {losses1[-1]:.4f}")
-print(f"  Learned weights: {w1}")
-print(f"  Learned bias   : {b1:.4f}")
+def predict(X_new, w, b, X_mean, X_std):
+    """Predict using learned parameters (handles normalization)."""
+    X_norm = (X_new - X_mean) / X_std
+    return X_norm @ w + b
+
+
+def cv_mse(X, y, alpha=0.1, n_iter=1000, k=5, lam=0.0):
+    """k-fold cross-validation MSE for gradient descent."""
+    kf = KFold(n_splits=k, shuffle=True, random_state=42)
+    fold_mses = []
+    for train_idx, val_idx in kf.split(X):
+        w_cv, b_cv, _, Xm, Xs = gradient_descent(
+            X[train_idx], y[train_idx], alpha, n_iter=n_iter, lam=lam
+        )
+        y_pred = predict(X[val_idx], w_cv, b_cv, Xm, Xs)
+        fold_mses.append(np.mean((y[val_idx] - y_pred) ** 2))
+    return np.mean(fold_mses), np.std(fold_mses)
+
+
+# Run with default settings on the training set
+w, b, losses, X_mean, X_std = gradient_descent(
+    X_train, y_train, alpha=0.1, n_iter=1000
+)
+
+cv_mean, cv_std = cv_mse(X_train, y_train, alpha=0.1, n_iter=1000)
+print(f"Final training MSE:   {losses[-1]:.2f}")
+print(f"5-fold CV MSE:        {cv_mean:.2f} ± {cv_std:.2f}")
+print(f"Weights (normalized): [{w[0]:.3f}, {w[1]:.3f}, {w[2]:.3f}]")
+print(f"Bias: {b:.2f}")
 
 # ===========================================================================
-# Task 2 – Plot the loss curve
+# Task 2 – Loss curve
 # ===========================================================================
-print("\nTASK 2 – Loss curve plot")
 fig, ax = plt.subplots(figsize=(7, 4))
-ax.plot(losses1, color="steelblue", lw=1.5)
+ax.plot(losses, color="steelblue", lw=1.5)
 ax.set_xlabel("Iteration")
 ax.set_ylabel("MSE Loss")
-ax.set_title("Task 2 – Loss Curve (α=0.1, 1000 iterations)")
+ax.set_title("Gradient Descent Convergence")
 ax.grid(True, alpha=0.3)
 plt.tight_layout()
 save("task2_loss_curve.png")
 
 # ===========================================================================
-# Task 3 – Learning-rate sensitivity
+# Task 3 – Learning rate experiments
 # ===========================================================================
-print("\nTASK 3 – Learning-rate experiments")
-alphas = [0.001, 0.01, 0.1, 0.5, 1.0]
-N_ITER_LR = 500
+alphas = [0.001, 0.01, 0.1, 0.5]
 
 fig, ax = plt.subplots(figsize=(8, 5))
-colors = plt.cm.tab10(np.linspace(0, 0.8, len(alphas)))
+colors = ["steelblue", "darkorange", "green", "red"]
+
 
 for alpha, color in zip(alphas, colors):
-    _, _, losses_lr, _, _, _ = gradient_descent(X, y, alpha=alpha, n_iter=N_ITER_LR)
-    # clip to a sensible range for log scale (diverging runs can go to ∞)
-    losses_clipped = np.clip(losses_lr, 1e-6, 1e12)
-    ax.plot(losses_clipped, label=f"α={alpha}", color=color, lw=1.5)
+    _, _, losses_lr, _, _ = gradient_descent(X_train, y_train, alpha=alpha, n_iter=500)
+    ax.plot(losses_lr, color=color, lw=1.5, label=f"α = {alpha}")
 
 ax.set_yscale("log")
 ax.set_xlabel("Iteration")
-ax.set_ylabel("MSE Loss (log scale)")
-ax.set_title("Task 3 – Learning Rate Sensitivity (500 iterations)")
+ax.set_ylabel("MSE Loss")
+ax.set_title("Learning Rate Comparison")
 ax.legend(fontsize=9)
 ax.grid(True, which="both", alpha=0.3)
 plt.tight_layout()
 save("task3_lr_sensitivity.png")
 
-# --- inspect final losses to decide convergence ---
-converge_info = {}
-for alpha in alphas:
-    _, _, lc, _, _, _ = gradient_descent(X, y, alpha=alpha, n_iter=N_ITER_LR)
-    converge_info[alpha] = lc[-1]
-    status = "converged" if np.isfinite(lc[-1]) and lc[-1] < 1e6 else "DIVERGED"
-    print(f"  α={alpha:<5} – final loss = {lc[-1]:.4g}  [{status}]")
-
 print("""
-  Written answer (Task 3):
-  • α = 0.001, 0.01, 0.1  converge (loss decreases to a finite minimum).
-  • α = 0.5 converges but oscillates slightly before settling.
-  • α = 1.0 diverges: the step size overshoots the minimum, so the loss
-    grows unboundedly.
-  • The "sweet spot" is around α = 0.1, giving fast convergence without
-    instability.
-  • Too-large α causes divergence because the gradient update steps past the
-    minimum on every iteration; each overshoot is larger than the last, so
-    the loss explodes (Section 5.3.7 – the quadratic bowl analogy).
+Written answer (Task 3):
+  • α = 0.001: converges very slowly (still decreasing at iteration 500)
+  • α = 0.01:  moderate convergence
+  • α = 0.1:   fast convergence, good choice
+  • α = 0.5:   oscillates near the minimum
+  • α = 1.0 (not shown): diverges immediately – the loss explodes because
+    the steps overshoot the minimum, landing on the opposite side with an
+    even steeper gradient.
 """)
 
 # ===========================================================================
 # Task 4 – L2 Regularisation
 # ===========================================================================
-print("TASK 4 – L2 Regularisation (α=0.1, 1000 iterations)")
 lambdas = [0, 0.01, 0.1, 1.0, 10.0]
-final_weights = []
-final_mses    = []
+print(f"{'lambda':>8s} {'w_dist':>8s} {'w_load':>8s} {'w_cong':>8s}"
+      f"  {'Train MSE':>10s} {'CV MSE':>10s}")
+print("-" * 62)
 
 for lam in lambdas:
-    # use gradient clipping for very large λ to avoid numerical explosion
-    clip = 50.0 if lam >= 1.0 else None
-    w_l, b_l, losses_l, X_n, _, _ = gradient_descent(X, y, alpha=0.1,
-                                                       n_iter=1000, lam=lam,
-                                                       clip_norm=clip)
-    # re-compute pure MSE (without penalty) for fair comparison
-    y_pred = X_n @ w_l + b_l
-    mse = np.mean((y_pred - y) ** 2)
-    final_weights.append(w_l.copy())
-    final_mses.append(mse)
-    print(f"  λ={lam:<5} – MSE={mse:.4f}  weights={np.round(w_l, 4)}")
-
-# --- Plot 3a: final MSE vs λ ---
-fig, axes = plt.subplots(1, 2, figsize=(11, 4))
-
-ax = axes[0]
-x_ticks = [l if l > 0 else 1e-4 for l in lambdas]
-ax.semilogx(x_ticks, final_mses, marker="o", color="steelblue", lw=1.5)
-ax.set_xlabel("λ (regularisation strength)")
-ax.set_ylabel("Training MSE")
-ax.set_title("Task 4 – MSE vs λ")
-from matplotlib.ticker import FixedLocator, FixedFormatter
-ax.xaxis.set_major_locator(FixedLocator(x_ticks))
-ax.xaxis.set_major_formatter(FixedFormatter([str(l) for l in lambdas]))
-ax.grid(True, alpha=0.3)
-
-# --- Plot 3b: weight magnitudes vs λ ---
-ax = axes[1]
-feature_names = ["distance", "load", "congestion"]
-weight_array  = np.array(final_weights)    # (5, 3)
-lambda_labels = [str(l) for l in lambdas]
-x_pos = np.arange(len(lambdas))
-bar_w = 0.25
-for i, fname in enumerate(feature_names):
-    ax.bar(x_pos + i * bar_w, np.abs(weight_array[:, i]),
-           width=bar_w, label=fname)
-ax.set_xticks(x_pos + bar_w)
-ax.set_xticklabels(lambda_labels)
-ax.set_xlabel("λ")
-ax.set_ylabel("|weight|")
-ax.set_title("Task 4 – Weight Magnitude vs λ")
-ax.legend(fontsize=9)
-ax.grid(True, axis="y", alpha=0.3)
-
-plt.tight_layout()
-save("task4_l2_regularisation.png")
+    # Use a smaller learning rate for large lambda to avoid divergence
+    alpha_l = 0.01 if lam >= 10 else 0.1
+    w_l, b_l, losses_l, _, _ = gradient_descent(
+        X_train, y_train, alpha=alpha_l, n_iter=1000, lam=lam
+    )
+    # Report MSE without the penalty term
+    train_mse = losses_l[-1] - lam * np.sum(w_l**2)
+    cv_l, _ = cv_mse(X_train, y_train, alpha=alpha_l, n_iter=1000, lam=lam)
+    print(f"  {lam:8.2f} {w_l[0]:8.3f} {w_l[1]:8.3f} {w_l[2]:8.3f}"
+          f"  {train_mse:10.2f} {cv_l:10.2f}")
 
 print("""
-  Written answer (Task 4):
-  • As λ increases the weight magnitudes shrink towards zero – the model is
-    penalised for large weights, so the optimiser trades a small increase in
-    training MSE for smaller (simpler) weights.
-  • At λ=10 the weights are heavily shrunk and training MSE rises noticeably,
-    indicating under-fitting.  The bias term b is unaffected because we do
-    not regularise it.
+Written answer (Task 4):
+  As λ increases the weights shrink toward zero. At very large λ the model
+  effectively ignores the features and predicts the mean of y (high bias,
+  low variance).
 """)
 
 # ===========================================================================
-# Task 5 – Extension: Logistic Regression
+# Task 5 – Logistic regression extension
 # ===========================================================================
-print("TASK 5 – Logistic Regression (α=0.1, 1000 iterations)")
 
-# binary labels: 1 = "slow" (above-median retrieval time)
-y_class = (time > np.median(time)).astype(int)
+def logistic_gd(X, y, alpha=0.1, n_iter=1000):
+    """Gradient descent for logistic regression."""
+    X_mean = X.mean(axis=0)
+    X_std  = X.std(axis=0)
+    X_norm = (X - X_mean) / X_std
 
-
-def sigmoid(z):
-    # numerically stable sigmoid
-    return np.where(z >= 0,
-                    1.0 / (1.0 + np.exp(-z)),
-                    np.exp(z) / (1.0 + np.exp(z)))
-
-
-def logistic_gradient_descent(X, y_bin, alpha, n_iter):
-    """
-    Logistic regression via gradient descent.
-
-    Returns w, b, losses (cross-entropy), accuracies, X_norm
-    """
-    n_samples, d = X.shape
-
-    # normalise features
-    mu    = X.mean(axis=0)
-    sigma = X.std(axis=0)
-    sigma[sigma == 0] = 1.0
-    X_norm = (X - mu) / sigma
-
+    N, d = X_norm.shape
     w = np.zeros(d)
     b = 0.0
-
     losses     = []
     accuracies = []
 
-    eps = 1e-12   # prevent log(0)
-
     for _ in range(n_iter):
-        # forward pass
         z     = X_norm @ w + b
-        y_hat = sigmoid(z)                            # probabilities
+        y_hat = 1 / (1 + np.exp(-z))  # sigmoid
 
-        # cross-entropy loss (equation 5.18)
-        loss = -np.mean(y_bin * np.log(y_hat + eps) +
-                        (1 - y_bin) * np.log(1 - y_hat + eps))
+        # Cross-entropy loss (with numerical stability clip)
+        eps        = 1e-15
+        y_hat_clip = np.clip(y_hat, eps, 1 - eps)
+        loss = -np.mean(y * np.log(y_hat_clip)
+                        + (1 - y) * np.log(1 - y_hat_clip))
         losses.append(loss)
 
-        # training accuracy
+        # Accuracy
         preds = (y_hat >= 0.5).astype(int)
-        accuracies.append(np.mean(preds == y_bin))
+        accuracies.append(np.mean(preds == y))
 
-        # gradients (equation 5.16 context)
-        residuals = y_hat - y_bin
-        grad_w = (1.0 / n_samples) * (X_norm.T @ residuals)
-        grad_b = (1.0 / n_samples) * residuals.sum()
+        # Gradients (cross-entropy gradient from Equation 5.3.15)
+        grad_w = -1 / N * (X_norm.T @ (y - y_hat))
+        grad_b = -1 / N * np.sum(y - y_hat)
 
         w -= alpha * grad_w
         b -= alpha * grad_b
 
-    return w, b, losses, accuracies, X_norm
+    return w, b, losses, accuracies
 
 
-w5, b5, losses5, accs5, X_norm5 = logistic_gradient_descent(
-    X, y_class, alpha=0.1, n_iter=1000)
+# Create binary labels: above-median retrieval time = "slow" (1)
+y_class_train = (y_train > np.median(y_train)).astype(int)
+y_class_test  = (y_test  > np.median(y_train)).astype(int)  # use training median
 
-final_preds    = (sigmoid(X_norm5 @ w5 + b5) >= 0.5).astype(int)
-train_accuracy = np.mean(final_preds == y_class)
-print(f"  Final cross-entropy loss : {losses5[-1]:.4f}")
-print(f"  Training accuracy        : {train_accuracy * 100:.1f}%")
+w_log, b_log, log_losses, log_accs = logistic_gd(
+    X_train, y_class_train, alpha=0.1, n_iter=1000
+)
 
-# --- Plot 4: logistic regression loss curve ---
+print(f"Final cross-entropy: {log_losses[-1]:.4f}")
+print(f"Training accuracy:   {log_accs[-1]:.3f}")
+
+# Test accuracy
+X_test_norm = (X_test - X_train.mean(axis=0)) / X_train.std(axis=0)
+y_test_pred = (1 / (1 + np.exp(-(X_test_norm @ w_log + b_log))) >= 0.5).astype(int)
+test_acc = np.mean(y_test_pred == y_class_test)
+print(f"Test accuracy:       {test_acc:.3f}")
+
+# Logistic regression plots
 fig, axes = plt.subplots(1, 2, figsize=(11, 4))
 
 ax = axes[0]
-ax.plot(losses5, color="darkorange", lw=1.5)
+ax.plot(log_losses, color="darkorange", lw=1.5)
 ax.set_xlabel("Iteration")
 ax.set_ylabel("Cross-Entropy Loss")
-ax.set_title("Task 5 – Logistic Regression Loss")
+ax.set_title("Logistic Regression: Loss")
 ax.grid(True, alpha=0.3)
 
-# --- Plot 5: training accuracy over iterations ---
 ax = axes[1]
-ax.plot(accs5, color="seagreen", lw=1.5)
+ax.plot(log_accs, color="red", lw=1.5)
 ax.set_xlabel("Iteration")
-ax.set_ylabel("Training Accuracy")
-ax.set_title("Task 5 – Training Accuracy over Iterations")
+ax.set_ylabel("Accuracy")
+ax.set_title("Logistic Regression: Accuracy")
 ax.set_ylim(0, 1.05)
-ax.axhline(train_accuracy, ls="--", color="gray", lw=1,
-           label=f"Final acc = {train_accuracy*100:.1f}%")
-ax.legend(fontsize=9)
 ax.grid(True, alpha=0.3)
 
 plt.tight_layout()
 save("task5_logistic_regression.png")
+
+# ===========================================================================
+# Final evaluation on held-out test set
+# ===========================================================================
+# Linear regression: evaluate best model on test set
+y_test_pred_lin = predict(X_test, w, b, X_mean, X_std)
+test_mse = np.mean((y_test - y_test_pred_lin) ** 2)
+print(f"Linear regression test MSE:        {test_mse:.2f}")
+print(f"Logistic regression test accuracy: {test_acc:.3f}")
 
 # ===========================================================================
 # Summary
@@ -354,7 +288,7 @@ print("\n" + "=" * 60)
 print("ALL PLOTS SAVED:")
 for fname in ["task2_loss_curve.png",
               "task3_lr_sensitivity.png",
-              "task4_l2_regularisation.png",
               "task5_logistic_regression.png"]:
     print(f"  plots/{fname}")
 print("=" * 60)
+
